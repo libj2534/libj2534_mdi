@@ -1,0 +1,22 @@
+{
+  "NAME": "GM MDI",
+  "VENDOR": "Bosch",
+  "FUNCTION_LIB": "~/.passthru/libj2534_mdi.so",
+  "CAN": true,
+  "CAN_PS": true,
+  "ISO15765": true,
+  "ISO15765_PS": true,
+  "SW_CAN_PS": true,
+  "SW_ISO15765_PS": true,
+  "FT_CAN_PS": true,
+  "FT_ISO15765_PS": true,
+  "ISO9141": true,
+  "ISO9141_PS": true,
+  "ISO14230": true,
+  "ISO14230_PS": true,
+  "J1850VPW": true,
+  "J1850VPW_PS": true,
+  "J1850PWM": true,
+  "J1850PWM_PS": true,
+  "GM_UART_PS": true
+}
