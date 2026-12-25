@@ -18,5 +18,8 @@
   "J1850VPW_PS": true,
   "J1850PWM": true,
   "J1850PWM_PS": true,
-  "GM_UART_PS": true
+  "GM_UART_PS": true,
+  "KW71_PS": true,
+  "KW81_PS": true,
+  "KW82_PS": true
 }

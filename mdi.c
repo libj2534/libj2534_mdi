@@ -8,7 +8,8 @@
  * comes from.
  *
  * Protocols: CAN, ISO15765, ISO9141, ISO14230, J1850VPW, J1850PWM and their _PS
- * forms, SW_CAN_PS, SW_ISO15765_PS, FT_CAN_PS, FT_ISO15765_PS, GM_UART_PS.
+ * forms, SW_CAN_PS, SW_ISO15765_PS, FT_CAN_PS, FT_ISO15765_PS, GM_UART_PS, and
+ * KW71_PS, KW81_PS, KW82_PS.
  *
  * Address: PassThruOpen(pName) with pName an IPv4 address, else $MDI_ADDR, else
  * 192.168.171.2. MDI_DEBUG=1 logs refused parameters and bus errors to stderr.
@@ -60,6 +61,7 @@
 enum {
 	OP_CREATE_LINK = 0x44F,
 	OP_DESTROY_LINK = 0x451,
+	OP_GET_PARAM = 0x457,
 	OP_SET_PARAM = 0x459,
 	OP_SET_RESPONSES = 0x45D,
 	OP_CONNECT = 0x45F,
@@ -127,9 +129,12 @@ enum {
 	CP_NetworkLine = CP(121, BUS),
 	CP_P1Max = CP(124, TIMING),
 	CP_P2Max = CP(126, TIMING),
+	CP_P2Min = CP(127, TIMING),
 	CP_P3Func = CP(129, TIMING),
+	CP_P3Max = CP(130, TIMING),
 	CP_P3Min = CP(131, TIMING),
 	CP_P3Phys = CP(133, TIMING),
+	CP_P4Max = CP(134, TIMING),
 	CP_P4Min = CP(135, TIMING),
 	CP_RepeatReqCountApp = CP(150, ERRHDL),
 	CP_RequestAddrMode = CP(152, COM),
@@ -148,22 +153,28 @@ enum {
 	CP_TransmitIndEnable = CP(190, COM),
 	CP_UartConfig = CP(191, BUS),
 	CP_W1Max = CP(194, INIT),
+	CP_W1Min = CP(195, INIT),
 	CP_W2Max = CP(196, INIT),
+	CP_W2Min = CP(197, INIT),
 	CP_W3Max = CP(198, INIT),
+	CP_W3Min = CP(199, INIT),
 	CP_W4Max = CP(200, INIT),
 	CP_W4Min = CP(201, INIT),
 	CP_SwCanSuppressHighVoltage = CP(204, BUS),
 };
 
-enum kind { K_CAN = 1, K_ISO15765 = 2, K_KLINE = 4, K_VPW = 8, K_PWM = 16, K_UART = 32 };
-#define F_SW 64
-#define F_9141 128
+enum kind { K_CAN = 1, K_ISO15765 = 2, K_KLINE = 4, K_VPW = 8, K_PWM = 16, K_UART = 32, K_KW = 64 };
+#define F_SW 128
+#define F_9141 256
+#define F_KW71 512
+#define F_KW8X 1024
 #define K_ANYCAN (K_CAN | K_ISO15765)
-#define K_ALL 0x3F
+#define K_ALL 0x7F
 
 static const struct proto {
 	uint32_t id;
-	uint8_t kind, pin_a, pin_b; /* kind | F_*, pin types */
+	uint16_t kind;              /* kind | F_* */
+	uint8_t pin_a, pin_b;       /* pin types */
 	uint8_t bus, pdu;           /* D-PDU bus type and protocol ids */
 	uint16_t pins;              /* fixed J1962 pins, 0 = set with J1962_PINS */
 	uint32_t flags;             /* ConnectFlags allowed */
@@ -186,14 +197,19 @@ static const struct proto {
 	{ J1850PWM, K_PWM, PIN_PLUS, PIN_MINUS, 11, 39, 0x020A, 0, 3, 10 },
 	{ J1850PWM_PS, K_PWM, PIN_PLUS, PIN_MINUS, 11, 39, 0, 0, 3, 10 },
 	{ GM_UART_PS, K_UART, PIN_SINGLE, 0, 16, 46, 0, 0, 1, 4128 },
+	{ KW71_PS, K_KW | F_KW71, PIN_K, PIN_L, 8, 23, 0, ISO9141_NO_CHECKSUM | ISO9141_K_LINE_ONLY, 2, 256 },
+	{ KW81_PS, K_KW | F_KW8X, PIN_K, PIN_L, 8, 24, 0, ISO9141_NO_CHECKSUM | ISO9141_K_LINE_ONLY, 2, 256 },
+	{ KW82_PS, K_KW | F_KW8X, PIN_K, PIN_L, 8, 25, 0, ISO9141_NO_CHECKSUM | ISO9141_K_LINE_ONLY, 3, 257 },
 };
 
 /* How a J2534 value becomes a ComParam value. */
 enum conv { RAW, MS, HALF_MS, STMIN, UART, NONE };
 
+#define BOX_DEFAULT 0xFFFFFFFF /* read from the MDI once the link is up */
+
 static const struct cfg {
 	uint32_t id;
-	uint8_t kinds; /* kinds that have it; F_SW / F_9141 = only on those variants */
+	uint16_t kinds; /* kinds that have it; F_* = only on those variants */
 	uint8_t conv;
 	uint32_t cp, def;
 } cfgs[] = {
@@ -203,6 +219,7 @@ static const struct cfg {
 	{ NETWORK_LINE, K_PWM, RAW, CP_NetworkLine, 0 },
 	{ P1_MAX, K_KLINE, HALF_MS, CP_P1Max, 40 },
 	{ P3_MIN, K_KLINE, HALF_MS, CP_P3Min, 110 },
+	{ P3_MAX, K_KLINE | F_9141, NONE, 0, 0 }, /* accepted without effect, the MDI has it only on KW81 / KW82 */
 	{ P4_MIN, K_KLINE, HALF_MS, CP_P4Min, 10 },
 	{ W0, K_KLINE | F_9141, MS, CP_TIdle, 300 },
 	{ W1, K_KLINE, MS, CP_W1Max, 300 },
@@ -216,6 +233,19 @@ static const struct cfg {
 	{ PARITY, K_KLINE, UART, CP_UartConfig, 0 },
 	{ DATA_BITS, K_KLINE, UART, CP_UartConfig, 0 },
 	{ FIVE_BAUD_MOD, K_KLINE, RAW, CP_5BaudMode, 0 },
+	{ FIVE_BAUD_MOD, K_KW, RAW, CP_5BaudMode, 1 },
+	{ P1_MAX, K_KW, HALF_MS, CP_P1Max, BOX_DEFAULT },
+	{ P3_MIN, K_KW, HALF_MS, CP_P3Min, BOX_DEFAULT },
+	{ P3_MAX, K_KW | F_KW8X, HALF_MS, CP_P3Max, BOX_DEFAULT },
+	{ P4_MIN, K_KW, HALF_MS, CP_P4Min, BOX_DEFAULT },
+	{ P4_MAX, K_KW | F_KW8X, HALF_MS, CP_P4Max, BOX_DEFAULT },
+	{ P4_MAX, K_KW | F_KW71, NONE, 0, 0 }, /* the MDI has its own limit for the ECU's complement */
+	{ W0, K_KW | F_KW71, MS, CP_TIdle, 300 },
+	{ W0, K_KW | F_KW8X, MS, CP_TIdle, 2100 },
+	{ W1, K_KW, MS, CP_W1Max, BOX_DEFAULT },
+	{ W2, K_KW, MS, CP_W2Max, BOX_DEFAULT },
+	{ W3, K_KW, MS, CP_W3Max, BOX_DEFAULT },
+	{ W4, K_KW, MS, CP_W4Min, 25 },
 	{ BIT_SAMPLE_POINT, K_ANYCAN, RAW, CP_BitSamplePoint, 80 },
 	{ SYNC_JUMP_WIDTH, K_ANYCAN, RAW, CP_SyncJumpWidth, 15 },
 	{ ISO15765_BS, K_ISO15765, RAW, CP_BlockSize, 0 },
@@ -673,6 +703,30 @@ static int32_t set_param_bytes(const struct chan *c, uint32_t cp, const uint8_t 
 	return rpc_ok(&o, "byte field ComParam");
 }
 
+static int32_t get_param(const struct chan *c, uint32_t cp, uint32_t *v)
+{
+	struct out o;
+	uint32_t st;
+	uint8_t *b;
+	size_t n;
+	o_begin(&o, OP_GET_PARAM);
+	o_words(&o, c->link, cp & 0xFFF);
+	int32_t rc = rpc(&o, &st, &b, &n);
+	if (rc)
+		return rc;
+	/* status, u8, then what set_param sends after the link: 26 bytes before the value */
+	struct in i = { b, n, 0 };
+	i_bytes(&i, 5 + 26);
+	uint32_t got = i32(&i);
+	free(b);
+	if (st)
+		return pdu_rc("read ComParam", st);
+	if (i.bad)
+		return fail(ERR_FAILED, "ComParam %u: reply cut short", cp & 0xFFF);
+	*v = got;
+	return STATUS_NOERROR;
+}
+
 static uint32_t new_token(void)
 {
 	pthread_mutex_lock(&g.mu);
@@ -766,7 +820,7 @@ static int32_t commit(const struct chan *c, int wait)
 
 static int has_cfg(const struct proto *p, const struct cfg *f)
 {
-	uint8_t only = f->kinds & (F_SW | F_9141);
+	uint16_t only = f->kinds & ~K_ALL;
 	return f->kinds & p->kind & K_ALL && (p->kind & only) == only &&
 	       !(f->id == HS_CAN_TERMINATION && p->kind & F_SW);
 }
@@ -787,7 +841,10 @@ static uint32_t cp_value(struct chan *c, int i)
 	uint32_t v = c->val[i];
 	switch (cfgs[i].conv) {
 	case MS: return v * 1000;
-	case HALF_MS: return v * 500;
+	case HALF_MS:
+		if (!v && cfgs[i].id == P4_MIN && c->p->kind & F_KW71)
+			v = 1; /* at 0 the MDI loses the end byte of a block and then never sends */
+		return v * 500;
 	case STMIN: return cfgs[i].id == ISO15765_STMIN || v == 0xFFFF ? v : v >= 0xF1 && v <= 0xF9 ? (v - 0xF0) * 100 : v * 1000;
 	case UART: return (*cfg(c, DATA_BITS) ? 0 : 6) + *cfg(c, PARITY); /* 7N1 7O1 7E1 ... 8N1 8O1 8E1 */
 	}
@@ -856,6 +913,18 @@ static int32_t set_protocol_params(struct chan *c)
 	}
 	if (kind == K_UART)
 		P(CP_BecomeMaster, 0);
+	if (kind == K_KW) {
+		P(CP_K_L_LineInit, c->flags & ISO9141_K_LINE_ONLY || !(c->pins & 0xFF));
+		P(CP_W1Min, 60000);
+		P(CP_W2Min, 0); /* the MDI's own minimums can be above a caller's W2 / W3 */
+		P(CP_W3Min, 0);
+	}
+	if (c->p->kind & F_KW71)
+		P(CP_TesterPresentHandling, 0);
+	if (c->p->kind & F_KW8X) {
+		P(CP_P2Min, c->p->id == KW82_PS ? 8000 : 5000);
+		P(CP_P2Max, 300000);
+	}
 #undef P
 	for (uint32_t i = 0; i < n; i++) {
 		int32_t rc = set_param(c, kv[i][0], kv[i][1]);
@@ -864,7 +933,18 @@ static int32_t set_protocol_params(struct chan *c)
 	}
 	for (unsigned i = 0; i < NCFG; i++)
 		if (has_cfg(c->p, &cfgs[i]) && cfgs[i].conv != NONE) {
-			int32_t rc = set_param(c, cfgs[i].cp, cp_value(c, i));
+			int32_t rc;
+			if (kind == K_KW && cfgs[i].id == DATA_RATE)
+				continue; /* measured from the ECU's sync byte */
+			if (c->val[i] == BOX_DEFAULT) {
+				uint32_t v;
+				if (!(rc = get_param(c, cfgs[i].cp, &v))) {
+					pthread_mutex_lock(&g.mu);
+					c->val[i] = v / (cfgs[i].conv == HALF_MS ? 500 : 1000);
+					pthread_mutex_unlock(&g.mu);
+				}
+			} else
+				rc = set_param(c, cfgs[i].cp, cp_value(c, i));
 			if (rc && (rc != ERR_NOT_SUPPORTED || cfgs[i].id == DATA_RATE))
 				return rc;
 		}
@@ -1109,6 +1189,16 @@ struct after {
 	uint32_t trig_n;
 };
 
+static void end_wait(uint32_t token, uint32_t err)
+{
+	for (struct wait *w = g.waits; w; w = w->next)
+		if (w->token == token) {
+			w->done = 1;
+			if (err)
+				w->err = err;
+		}
+}
+
 static void on_result(struct chan *c, uint32_t token, uint32_t ts, struct in *i, struct after *a)
 {
 	uint8_t f[4] = { 0 };
@@ -1134,10 +1224,13 @@ static void on_result(struct chan *c, uint32_t token, uint32_t ts, struct in *i,
 	if (i->bad || !c)
 		return;
 
-	if (token == c->init_token) {
+	/* on KW71 / KW81 / KW82 the module's first blocks can follow the keywords under the same token */
+	if (token == c->init_token && !(c->p->kind & K_KW && c->init_n)) {
 		c->init_n = n < sizeof c->init ? n : sizeof c->init;
 		memcpy(c->init, d, c->init_n);
 		c->init_ts = ts;
+		if (c->p->kind & F_KW71)
+			end_wait(token, 0);
 		return;
 	}
 
@@ -1195,12 +1288,7 @@ static void on_item(struct chan *c, uint32_t link, struct in *i, struct after *a
 		debug("link 0x%X primitive 0x%X: bus error 0x%X (0x%X)", link, token, code, extra);
 	else if (type != IT_STATUS || (code != ST_FINISHED && code != ST_CANCELLED))
 		return;
-	for (struct wait *w = g.waits; w; w = w->next)
-		if (w->token == token) {
-			w->done = 1;
-			if (type == IT_ERROR)
-				w->err = code;
-		}
+	end_wait(token, type == IT_ERROR ? code : 0);
 }
 
 static void on_event(uint32_t op, const uint8_t *body, size_t n)
@@ -1423,12 +1511,20 @@ static void drop_rx(struct chan *c)
 	c->overflow = 0;
 }
 
-static void chan_close(struct chan *c)
+static void drop_link(struct chan *c)
 {
 	if (c->up)
 		link_op(OP_DISCONNECT, c->link, "disconnect");
 	if (c->link)
 		link_op(OP_DESTROY_LINK, c->link, "destroy link");
+	pthread_mutex_lock(&g.mu);
+	c->up = c->started = c->link = 0;
+	pthread_mutex_unlock(&g.mu);
+}
+
+static void chan_close(struct chan *c)
+{
+	drop_link(c);
 	pthread_mutex_lock(&g.mu);
 	drop_rx(c);
 	memset(c, 0, sizeof *c);
@@ -1495,6 +1591,11 @@ static struct chan *chan_take(uint32_t id, int32_t *rc)
 	return c;
 }
 
+static int32_t start_receive(const struct chan *c)
+{
+	return start_prim(c, new_token(), &(struct prim){ .type = PRIM_SENDRECV, .recv = -1, .nflags = 4, .flags = { 0xA0, 1 } });
+}
+
 /* Creates and connects the PDU link on c->pins. Caller holds g.life. */
 static int32_t chan_open(struct chan *c)
 {
@@ -1541,9 +1642,9 @@ static int32_t chan_open(struct chan *c)
 		c->up = 1;
 		rc = load_filters(c);
 	}
-	if (!rc) /* endless receive */
-		rc = start_prim(c, new_token(), &(struct prim){ .type = PRIM_SENDRECV, .recv = -1, .nflags = 4, .flags = { 0xA0, 1 } });
-	if (!rc && !(p->kind & K_KLINE)) /* K-line starts with its init */
+	if (!rc && !(p->kind & K_KW)) /* on KW71 / KW81 / KW82 the init would end it */
+		rc = start_receive(c);
+	if (!rc && !(p->kind & (K_KLINE | K_KW))) /* K-line starts with its init */
 		rc = run_prim(c, &(struct prim){ .type = PRIM_STARTCOMM, .nflags = 4 }, 5000);
 	return rc;
 }
@@ -1618,6 +1719,8 @@ static int32_t msg_check(struct chan *c, const PASSTHRU_MSG *m, uint32_t max)
 		top = max;
 	if (m->DataSize < c->p->min + (m->TxFlags & ISO15765_ADDR_TYPE && c->p->kind & K_ISO15765 ? 1u : 0u) || m->DataSize > top)
 		return fail(ERR_INVALID_MSG, "message of %u bytes", m->DataSize);
+	if (c->p->kind & K_KW && m->DataSize != m->Data[0] + (c->p->id == KW82_PS ? 2u : 1u))
+		return fail(ERR_INVALID_MSG, "block of %u bytes with length byte %u", m->DataSize, m->Data[0]);
 	return STATUS_NOERROR;
 }
 
@@ -1653,6 +1756,8 @@ static int32_t send_msg(struct chan *c, const PASSTHRU_MSG *m, uint32_t token, u
 			p.n++;
 		}
 	}
+	if (kind == K_KW) /* a new primitive ends the receive before it, so this one goes on receiving */
+		p.recv = -1;
 	if (!sw || !(m->TxFlags & SW_CAN_HV_TX))
 		return start_prim(c, token, &p);
 
@@ -1688,6 +1793,8 @@ J2534_API int32_t PassThruWriteMsgs(uint32_t ChannelID, PASSTHRU_MSG *pMsg, uint
 	if (rc)
 		return rc;
 
+	if (c->p->kind & K_KW && !c->started)
+		return fail(ERR_FAILED, "no FIVE_BAUD_INIT done yet");
 	if (c->p->kind & K_KLINE && !c->started && count && (rc = start_comm(c, 3, NULL, 0)))
 		return rc;
 
@@ -1700,7 +1807,7 @@ J2534_API int32_t PassThruWriteMsgs(uint32_t ChannelID, PASSTHRU_MSG *pMsg, uint
 			if (n && ((rc = sw_arm(c, trig, n, up ? HIGH : NORMAL)) || (rc = commit(c, 1))))
 				return rc;
 		}
-		if (!Timeout) {
+		if (!Timeout || c->p->kind & K_KW) { /* a KW send goes on receiving and never reports its end */
 			if ((rc = send_msg(c, &pMsg[i], new_token(), 0)))
 				return rc;
 		} else {
@@ -1780,7 +1887,9 @@ J2534_API int32_t PassThruStartPeriodicMsg(uint32_t ChannelID, PASSTHRU_MSG *pMs
 	int slot = 0;
 	pthread_mutex_lock(&g.mu);
 	struct chan *c = chan_get(ChannelID, &rc);
-	if (c && !(rc = msg_check(c, pMsg, c->p->kind & K_ISO15765 ? 11 : 12))) {
+	if (c && c->p->kind & K_KW)
+		rc = fail(ERR_NOT_SUPPORTED, "no periodic messages on protocol 0x%X", c->p->id);
+	else if (c && !(rc = msg_check(c, pMsg, c->p->kind & K_ISO15765 ? 11 : 12))) {
 		while (slot < NPER && c->per[slot])
 			slot++;
 		if (slot == NPER)
@@ -2001,7 +2110,7 @@ static int32_t set_one(struct chan *c, int i, uint32_t v)
 		rc = set_param(c, cfgs[i].cp, cp_value(c, i));
 	else if (id == SW_CAN_SPEEDCHANGE_ENABLE && !v)
 		rc = sw_arm(c, c->trig, 0, ANY);
-	else
+	else if (c->p->kind & F_SW)
 		rc = sw_speed_params(c);
 	if (rc)
 		c->val[i] = old;
@@ -2041,24 +2150,20 @@ static int32_t set_config(uint32_t ChannelID, const SCONFIG_LIST *l)
 		rc = commit(c, 1);
 	if (!rc && pin && (rc = chan_open(c))) {
 		/* Leaves the channel as it was, ready for other pins. */
-		if (c->up)
-			link_op(OP_DISCONNECT, c->link, "disconnect");
-		if (c->link) {
-			char why[80];
-			PassThruGetLastError(why);
-			link_op(OP_DESTROY_LINK, c->link, "destroy link");
-			fail(rc, "%s", why);
-		}
-		c->up = c->link = c->pins = 0;
+		char why[80];
+		PassThruGetLastError(why);
+		drop_link(c);
+		fail(rc, "%s", why);
+		c->pins = 0;
 	}
 	pthread_mutex_unlock(&g.life);
 	return rc;
 }
 
-/* CP_InitializationSettings: 1 = 5 baud, 2 = fast, 3 = none */
+/* CP_InitializationSettings: 1 = 5 baud, 2 = fast, 3 = none. KW71 / KW81 / KW82 know only 5 baud. */
 static int32_t start_comm(struct chan *c, uint32_t init, const uint8_t *d, uint32_t n)
 {
-	int32_t rc = set_param(c, CP_InitializationSettings, init);
+	int32_t rc = c->p->kind & K_KLINE ? set_param(c, CP_InitializationSettings, init) : STATUS_NOERROR;
 	if (!rc)
 		rc = commit(c, 1);
 	if (rc)
@@ -2071,7 +2176,7 @@ static int32_t start_comm(struct chan *c, uint32_t init, const uint8_t *d, uint3
 	c->init_n = 0;
 	pthread_mutex_unlock(&g.mu);
 	rc = start_prim(c, w.token, &p);
-	int32_t end = wait_end(&w, now_ms() + (rc ? 0 : 5000));
+	int32_t end = wait_end(&w, now_ms() + (rc ? 0 : init == 1 ? 10000 : 5000));
 	if (!rc && end == ERR_TIMEOUT)
 		cancel(c, w.token);
 	rc = rc ? rc : end;
@@ -2118,8 +2223,17 @@ static int32_t five_baud_init(struct chan *c, const SBYTE_ARRAY *in, SBYTE_ARRAY
 		return fail(ERR_NULL_PARAMETER, "FIVE_BAUD_INIT needs pInput and pOutput");
 	if (in->NumOfBytes != 1)
 		return fail(ERR_INVALID_IOCTL_VALUE, "FIVE_BAUD_INIT takes one address byte");
-	int32_t rc = set_param(c, CP_5BaudAddressPhys, in->BytePtr[0]);
-	if (rc || (rc = start_comm(c, 1, NULL, 0)))
+	int32_t rc;
+	if (c->p->kind & K_KW && c->init_token) { /* the MDI often fails a second init on the same link */
+		drop_link(c);
+		if ((rc = chan_open(c)))
+			return rc;
+	}
+	if ((rc = set_param(c, CP_5BaudAddressPhys, in->BytePtr[0])) || (rc = start_comm(c, 1, NULL, 0)))
+		return rc;
+	if (c->p->kind & F_KW71) /* would hold every send back and acknowledge the ID blocks itself */
+		cancel(c, c->init_token);
+	if (c->p->kind & K_KW && (rc = start_receive(c)))
 		return rc;
 	pthread_mutex_lock(&g.mu);
 	uint32_t n = c->init_n < 2 ? c->init_n : 2;
@@ -2128,6 +2242,12 @@ static int32_t five_baud_init(struct chan *c, const SBYTE_ARRAY *in, SBYTE_ARRAY
 	memcpy(out->BytePtr, c->init, n);
 	out->NumOfBytes = n;
 	pthread_mutex_unlock(&g.mu);
+	uint32_t baud;
+	if (n && c->p->kind & F_KW8X && !get_param(c, CP_Baudrate, &baud)) {
+		pthread_mutex_lock(&g.mu);
+		*cfg(c, DATA_RATE) = baud;
+		pthread_mutex_unlock(&g.mu);
+	}
 	return n ? STATUS_NOERROR : fail(ERR_FAILED, "no keywords after the 5 baud address");
 }
 
@@ -2178,7 +2298,7 @@ J2534_API int32_t PassThruIoctl(uint32_t ChannelID, uint32_t IoctlID, void *pInp
 	switch (IoctlID) {
 	case FAST_INIT:
 	case FIVE_BAUD_INIT:
-		if (kind != K_KLINE)
+		if (kind != K_KLINE && !(kind == K_KW && IoctlID == FIVE_BAUD_INIT))
 			break;
 		return IoctlID == FAST_INIT ? fast_init(c, pInput, pOutput) : five_baud_init(c, pInput, pOutput);
 	case CLEAR_TX_BUFFER: {

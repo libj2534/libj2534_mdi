@@ -21,6 +21,8 @@ libusb, no kernel module and no udev rule here, only sockets. See
 | ISO14230: fast init, with and without the L line | Trionic 7, same reads as over CAN |
 | ISO9141: 5 baud init | Trionic 7, keywords only |
 | ISO15765: single frame sent, missing flow control reported | bus without an ISO15765 module, so nothing received |
+| KW71, KW81, KW82: init, blocks both ways, repeated init | fake modules on a MongoosePro's K-line, not a car |
+| KW82 over ISO9141 without checksum | the same fake module |
 | SW-CAN, FT-CAN, J1850VPW, J1850PWM, GM UART | channel opens, no traffic |
 | SW-CAN high voltage and speed change, functional addressing, segmented ISO15765 | fake MDI only (`make test`) |
 | Programming voltage | fake MDI only |
@@ -78,9 +80,20 @@ are cdecl with a 32-bit `unsigned long`, like the other Linux J2534 drivers.
 | `J1850VPW` and `_PS` | 2, or `J1962_PINS` |
 | `J1850PWM` and `_PS` | 2 and 10, or `J1962_PINS` |
 | `GM_UART_PS` | set `J1962_PINS` |
+| `KW71_PS` 0x10001 | `J1962_PINS` = `0x0300` or `0x0700`, the MDI has no others |
+| `KW81_PS` 0x10003, `KW82_PS` 0x10004 | `J1962_PINS` = K pin << 8: 3, 6, 7, 8, 9, 12, 13 or 15 |
 
-Not implemented: SCI, J1708, UART echo byte (KW71 / KW81 / KW82), CAN FD and
-the MDI's own Ethernet and WiFi connections.
+Not implemented: SCI, J1708, `UART_ECHO_BYTE_PS`, CAN FD and the MDI's own
+Ethernet and WiFi connections.
+
+`KW71_PS`, `KW81_PS` and `KW82_PS` are not J2534 protocols, the ids are this
+driver's own (0x10001 is the same as in openCDP). Connect, set `J1962_PINS`, a
+pass filter and `FIVE_BAUD_INIT`; the baud rate comes from the module's sync byte
+and on KW81 and KW82 `DATA_RATE` reads it back afterwards. A message is one whole block with its
+length byte and, on KW81 and KW82, its checksum: nothing is added or removed. On
+KW71 the MDI acknowledges the bytes, block counters and ACK blocks are the
+caller's. A write returns when the MDI has taken the block, not when it is sent.
+`P4_MAX` is accepted on KW71 but does nothing, and a `P4_MIN` of 0 becomes 0.5 ms.
 
 A write to a K-line channel before `FAST_INIT` or `FIVE_BAUD_INIT` starts
 communication without an init.

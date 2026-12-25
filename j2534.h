@@ -62,6 +62,10 @@ typedef struct {
 #define GM_UART_PS 0x8009
 #define FT_CAN_PS 0x800F
 #define FT_ISO15765_PS 0x8010
+/* Not in J2534. 0x10000 (CCD) and 0x10002 (K-line in wire mode) are taken by other drivers. */
+#define KW71_PS 0x10001
+#define KW81_PS 0x10003
+#define KW82_PS 0x10004
 
 /* Return codes */
 #define STATUS_NOERROR 0x00

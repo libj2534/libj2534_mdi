@@ -49,3 +49,28 @@ A second connection registers with the session of the first and gets the events:
 
 A link receives nothing until its response table has an entry. Received messages
 belong to an endless primitive: send cycles 0, receive cycles -1.
+
+## KW71, KW81, KW82
+
+Bus type 8 (KW_UART), protocols 23, 24 and 25. (all seen, against fake modules)
+
+- They have no CP_InitializationSettings: STARTCOMM always does a 5 baud init. Its
+  first result is the two keywords. On KW81 and KW82 CP_Baudrate then reads the
+  measured rate, on KW71 it keeps its default.
+- STARTCOMM or a new send ends the running receive primitive. Start a receive after
+  the init, and let each send go on receiving (send cycles 1, receive cycles -1).
+- KW71: STARTCOMM goes on after the keywords. It delivers the ID blocks under its own
+  token, acknowledges them itself and holds every send back until the module has no
+  more. Cancel it as soon as the keywords are there to do that from the host.
+- KW71: a send needs the whole block with its end byte `03`, else event error 0x101
+  with 0x5F. With CP_P4Min at 0 the end byte of a received block is lost and nothing
+  is sent any more. 500 us is fine.
+- CP_P3Min also applies to the module: bytes that come sooner after the MDI's own are
+  ignored.
+- A second STARTCOMM on a link often fails with event error 0x101, also after
+  STOPCOMM or a reconnect. The driver builds a new link for every further init.
+- `0x457` get ComParam: `link, id`. Reply: `status, u8 1`, then what `0x459` takes
+  after the link. A parameter the protocol lacks gives 0x63.
+- After cancelling two KW82 sends that waited for a silent module the PDU server was
+  gone, and only a power cycle brought it back. (once, cause not known) Without the
+  cancel such sends end with event error 0x103 and the server stays up.

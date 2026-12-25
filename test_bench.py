@@ -1,13 +1,21 @@
 #!/usr/bin/env python3
 """Bench check of libj2534_mdi.so against a Trionic 7, read-only.
 
-    make && python3 test_bench.py [listen] [can] [kline] [5baud] [swcan]
+    make && python3 test_bench.py [listen] [can] [kline] [5baud] [swcan] [kw] [kw71] [kw82]
 
 Sends startCommunication, readECUIdentification, readDTCByStatus and
-stopCommunication, nothing else.
+stopCommunication, nothing else. kw only checks the KW71 / KW81 / KW82 links and
+their init, against the T7's OBD address, since the T7 speaks none of them.
+
+kw71 and kw82 talk to a fake module on a MongoosePro GM II whose pin 7 and ground
+are joined with the MDI's: openCDP's tools/kw71_ecu.py and kw82_ecu.py, looked for
+in $OPENCDP or ~/devel/openCDP. Nothing else may be on that K-line.
 """
 import ctypes as C
+import os
+import subprocess
 import sys
+import threading
 import time
 from collections import Counter
 
@@ -135,6 +143,105 @@ def five_baud():
     ok(lib.PassThruDisconnect(ch))
 
 
+def kw():
+    for name, proto in (("KW71", t.KW71_PS), ("KW81", t.KW81_PS), ("KW82", t.KW82_PS)):
+        for pin in (7, 8):
+            ch = connect(proto, baud=9600)
+            a = (t.Sconfig * 1)((t.PINS, pin << 8))
+            rc = lib.PassThruIoctl(ch, t.SET_CONFIG, C.byref(t.List(1, C.cast(a, C.c_void_p))), None)
+            print("  %s pin %d: rc 0x%X" % (name, pin, rc), t.err() if rc else "")
+            if not rc and pin == 7:
+                print("    P1_MAX %d, P3_MIN %d, W1..W4 %s" % (t.getcfg(ch, 7), t.getcfg(ch, 10), [t.getcfg(ch, w) for w in (14, 15, 16, 17)]))
+                filt(ch, t.PASS, "00", "00", proto=proto)
+                for _ in range(2):
+                    a, k, at = (C.c_uint8 * 1)(0x33), (C.c_uint8 * 2)(), time.monotonic()
+                    o = t.List(2, C.cast(k, C.c_void_p))
+                    rc = lib.PassThruIoctl(ch, t.FIVE_BAUD, C.byref(t.List(1, C.cast(a, C.c_void_p))), C.byref(o))
+                    print("    init 0x33 in %.1f s: rc 0x%X" % (time.monotonic() - at, rc), t.err() if rc else "%s at %d baud" % (bytes(k).hex(), t.getcfg(ch, 1)))
+                    while m := read(ch, 300):
+                        print("    rx", m[0].hex())
+                    time.sleep(6)  # the T7 drops an unused session after 5 s
+            ok(lib.PassThruDisconnect(ch))
+
+
+def fake(tool):
+    tools = os.path.join(os.environ.get("OPENCDP") or os.path.expanduser("~/devel/openCDP"), "tools")
+    # The Mongoose hands bytes up 20 ms late, so the fakes need longer gaps between KW71 blocks than a car.
+    run = ("import sys, time; sys.path.insert(0, %r); import %s as m\n"
+           "if hasattr(m, 'send_block'):\n s = m.send_block; m.send_block = lambda *a: (time.sleep(0.1), s(*a))\n"
+           "m.main()" % (tools, tool))
+    p = subprocess.Popen([sys.executable, "-u", "-c", run], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    print("  fake:", p.stdout.readline().strip())
+    p.log = []
+    threading.Thread(target=lambda: [p.log.append(x.strip()) for x in p.stdout], daemon=True).start()
+    return p
+
+
+def kw_channel(proto, *cfg):
+    ch = connect(proto, baud=9600)
+    setcfg(ch, (t.PINS, 0x0700))
+    filt(ch, t.PASS, "00", "00", proto=proto)
+    setcfg(ch, *cfg)
+    return ch
+
+
+def kw_init(ch, addr):
+    ok(lib.PassThruIoctl(ch, 8, None, None))  # CLEAR_RX_BUFFER
+    a, k, at = (C.c_uint8 * 1)(addr), (C.c_uint8 * 2)(), time.monotonic()
+    o = t.List(2, C.cast(k, C.c_void_p))
+    rc = lib.PassThruIoctl(ch, t.FIVE_BAUD, C.byref(t.List(1, C.cast(a, C.c_void_p))), C.byref(o))
+    print("  init %02X in %.1f s:" % (addr, time.monotonic() - at), t.err() if rc else bytes(k).hex() + (" at %d baud" % t.getcfg(ch, 1) if addr == 0x58 else ""))
+    return not rc
+
+
+def kw71():
+    p = fake("kw71_ecu")
+    ch = kw_channel(t.KW71_PS, (0x21, 1), (0x0E, 300), (0x0F, 20), (0x10, 20), (0x11, 25), (0x07, 200), (0x0A, 100), (0x0C, 0), (0x0D, 200))
+    try:
+        for _ in range(2):
+            threading.Timer(0.4, lambda: (p.stdin.write("go\n"), p.stdin.flush())).start()
+            if not kw_init(ch, 0x10):
+                continue
+            for i in range(7):
+                m = read(ch, 1500)
+                print("  rx", m and m[0].hex(" "))
+                if not m:
+                    break
+                cnt = m[0][1] + 1 & 0xFF
+                t.write(ch, msg(t.KW71_PS, bytes([4, cnt, 8, 1, 3]) if i == 5 else bytes([3, cnt, 9, 3])))
+            time.sleep(3)
+    finally:
+        ok(lib.PassThruDisconnect(ch))
+        p.terminate()
+        print("  fake:", *p.log, sep="\n    ")
+
+
+def kw82():
+    p = fake("kw82_ecu")
+    ch = kw_channel(t.KW82_PS, (0x21, 1), (0x0F, 500), (0x10, 500), (0x11, 25), (0x07, 4), (0x0A, 0), (0x0C, 0), (0x0B, 16), (0x0E, 500))
+    try:
+        for _ in range(2):
+            if not kw_init(ch, 0x58):
+                continue
+            for req in ("02100012", "02120014", "02100012", "02120014"):
+                n, got = Counter(), None
+                at = time.monotonic()
+                t.write(ch, msg(t.KW82_PS, req))
+                want = 0xA0 if req[3] == "0" else 0xA2
+                while time.monotonic() - at < 1.5:
+                    m = read(ch, 200)
+                    if m:
+                        n[m[0][:2].hex() + "/%d" % len(m[0])] += 1
+                        if m[0][1] == want and got is None and n.total() > 1:
+                            got = time.monotonic() - at
+                print("  tx", req, "->", "new block after %.0f ms" % (got * 1000) if got else "no answer", dict(n))
+            time.sleep(6)
+    finally:
+        ok(lib.PassThruDisconnect(ch))
+        p.terminate()
+        print("  fake:", *p.log, sep="\n    ")
+
+
 def main():
     want = sys.argv[1:] or ["listen", "can", "kline"]
     dev = C.c_uint32()
@@ -162,6 +269,15 @@ def main():
         if "5baud" in want:
             print("ISO9141, 5 baud init")
             five_baud()
+        if "kw" in want:
+            print("KW71 / KW81 / KW82")
+            kw()
+        if "kw71" in want:
+            print("KW71 against the fake Motronic")
+            kw71()
+        if "kw82" in want:
+            print("KW82 against the fake airbag")
+            kw82()
     finally:
         ok(lib.PassThruClose(1))
 
