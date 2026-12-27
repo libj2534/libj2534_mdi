@@ -25,6 +25,7 @@ libusb, no kernel module and no udev rule here, only sockets. See
 | KW82 over ISO9141 without checksum | the same fake module |
 | SW-CAN, FT-CAN, J1850VPW, J1850PWM, GM UART | channel opens, no traffic |
 | SW-CAN high voltage and speed change, functional addressing, segmented ISO15765 | fake MDI only (`make test`) |
+| SCI, J1708, J1939, UART_ECHO_BYTE, HONDA_DIAGH, KW1281, KW309, DS2, SDL, Fiat, Subaru | fake MDI only, never opened on a real one |
 | Programming voltage | fake MDI only |
 
 The real MDI had firmware 2.5.33.78. `test_bench.py` has the read-only Trionic 7
@@ -82,9 +83,21 @@ are cdecl with a 32-bit `unsigned long`, like the other Linux J2534 drivers.
 | `GM_UART_PS` | set `J1962_PINS` |
 | `KW71_PS` 0x10001 | `J1962_PINS` = `0x0300` or `0x0700`, the MDI has no others |
 | `KW81_PS` 0x10003, `KW82_PS` 0x10004 | `J1962_PINS` = K pin << 8: 3, 6, 7, 8, 9, 12, 13 or 15 |
+| `SCI_A_ENGINE`, `SCI_A_TRANS`, `SCI_B_ENGINE`, `SCI_B_TRANS` | 6/7, 14/7, 12/7, 9/15 (transmit/receive); the MDI does not list 14/7 |
+| `J2610_PS` | `J1962_PINS` = `0x0607`, `0x0C07` or `0x090F` |
+| `J1708_PS` | `J1962_PINS` = `0x070F` or `0x020A` |
+| `J1939_PS` | `J1962_PINS` = `0x060E`, `0x030B` or another CAN pair |
+| `UART_ECHO_BYTE_PS` | as `KW71_PS` |
+| `HONDA_DIAGH_PS` | `J1962_PINS` = `0x0E00`, `0x0100` or `0x0700` |
+| `KW1281_PS` 0x10005 | `J1962_PINS` = `0x0700` or `0x070F` |
+| `KW309_PS` 0x10006 | `J1962_PINS` = `0x030F` |
+| `DS2_PS` 0x10007 | `J1962_PINS` = `0x0700` or `0x0800` |
+| `SDL_PS` 0x10008 | `J1962_PINS` = `0x0900` or `0x0700` |
+| `FIAT_PS` 0x10009 | `J1962_PINS` = `0x0300`, `0x0700`, `0x070F` or `0x030D` |
+| `SUBARU_PS` 0x1000A | `J1962_PINS` = `0x0D0C` |
 
-Not implemented: SCI, J1708, `UART_ECHO_BYTE_PS`, CAN FD and the MDI's own
-Ethernet and WiFi connections.
+Not implemented: CAN FD and the MDI's own Ethernet and WiFi connections. The MDI
+has no CCD.
 
 `KW71_PS`, `KW81_PS` and `KW82_PS` are not J2534 protocols, the ids are this
 driver's own (0x10001 is the same as in openCDP). Connect, set `J1962_PINS`, a
@@ -94,6 +107,30 @@ length byte and, on KW81 and KW82, its checksum: nothing is added or removed. On
 KW71 the MDI acknowledges the bytes, block counters and ACK blocks are the
 caller's. A write returns when the MDI has taken the block, not when it is sent.
 `P4_MAX` is accepted on KW71 but does nothing, and a `P4_MIN` of 0 becomes 0.5 ms.
+
+The other 0x1000x ids are this driver's own too:
+
+- `KW1281_PS` works like `KW71_PS`, `KW309_PS` like `KW82_PS`.
+- `DS2_PS`, `SDL_PS` and `SUBARU_PS` need no init and pass whole messages through,
+  checksum included. On DS2 the MDI only lets the address of the last write answer.
+- `FIAT_PS` is `ISO9141_PS` with the MDI's Fiat protocol number.
+
+`UART_ECHO_BYTE_PS` runs on the MDI's KW71 engine, so a message has to be a block
+with a length byte and `03` at the end. `UEB_T5_MAX` and `UEB_T6_MAX` do nothing.
+
+`J1708_PS` takes the message priority 1 to 8 from TxFlags bits 16 to 19, 8 if they
+are 0. The checksum is added and removed unless the channel has the no checksum
+flag. The MDI splits a message of more than 20 bytes, checksum included, with the
+J1587 transport protocol.
+
+`J1939_PS` messages are the CAN id, one byte of destination address and up to 1785
+bytes of data. The MDI does the segmenting. More than 8 bytes can only be sent from
+an address claimed with the `PROTECT_J1939_ADDR` ioctl (address and 8 byte NAME),
+and it holds one address per channel. The claim opens the link again, so do it
+before starting periodic messages. A claimed or lost address is reported as a
+message with only that address and RxStatus 0x10000 or 0x20000. The J1939 timing
+parameters have different numbers in different vendors' drivers and are not
+supported.
 
 A write to a K-line channel before `FAST_INIT` or `FIVE_BAUD_INIT` starts
 communication without an init.

@@ -71,6 +71,39 @@ Bus type 8 (KW_UART), protocols 23, 24 and 25. (all seen, against fake modules)
   STOPCOMM or a reconnect. The driver builds a new link for every further init.
 - `0x457` get ComParam: `link, id`. Reply: `status, u8 1`, then what `0x459` takes
   after the link. A parameter the protocol lacks gives 0x63.
+- KW1281 (protocol 21) has the same handler as KW71. KW309 is 22, its blocks are the
+  length byte + 2 long. (read from the firmware)
 - After cancelling two KW82 sends that waited for a silent module the PDU server was
   gone, and only a power cycle brought it back. (once, cause not known) Without the
   cancel such sends end with event error 0x103 and the server stays up.
+
+## Other serial buses and J1939
+
+From the vendor's DLL, the MDI's own protocol table and its PDU server's code. None
+of this has been exchanged with a real unit.
+
+| | Bus | Protocol | Pin types |
+|---|---|---|---|
+| SCI (J2610) | 15 | 41 | TX, RX |
+| J1708 | 10 | 33 | PLUS, MINUS |
+| J1939 | 13 | 34 | HI, LOW |
+| Honda 92HM | 8 | 4 | SINGLE |
+| DS2 | 1 | 1 | K |
+| SDL | 17 on pin 9, 7 on pin 7 | 42 | SINGLE |
+| Fiat | 7 | 2 (same handler as ISO9141) | K, L |
+| Subaru | 18 | 43 | TX, RX |
+
+- SCI: primitive flag byte 1 takes 0x40 (SCI_MODE) and 0x80 (SCI_TX_VOLTAGE).
+- J1708: CP_MessagePriority 1 to 8, 0 counts as 8. The checksum is the host's.
+  STARTCOMM is not used.
+- DS2: a received message is dropped unless its first byte is the
+  CP_PhysReqTargetAddr of the primitive that is running.
+- J1939, raw mode: a message is the CAN id and the data, 1785 bytes at most. Above 8
+  bytes the MDI segments it: to the PS byte of the id when PF is below 0xF0, else to
+  CP_J1939TargetAddress (0xFF = BAM).
+- J1939: a reassembled message has the id of its TP.CM frame, then the three PGN
+  bytes, then the data.
+- J1939: CP_J1939AddressNegotiationRule bit 0 = do not ask for other nodes' claims at
+  STARTCOMM, bit 1 = do not claim, bit 2 = do not defend. Without bit 1 nothing is
+  sent until CP_J1939PreferredAddress is claimed with CP_J1939Name. RTS and CTS are
+  only answered on that address.

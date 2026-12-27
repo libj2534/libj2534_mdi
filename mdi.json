@@ -21,5 +21,20 @@
   "GM_UART_PS": true,
   "KW71_PS": true,
   "KW81_PS": true,
-  "KW82_PS": true
+  "KW82_PS": true,
+  "KW1281_PS": true,
+  "KW309_PS": true,
+  "DS2_PS": true,
+  "SDL_PS": true,
+  "FIAT_PS": true,
+  "SUBARU_PS": true,
+  "SCI_A_ENGINE": true,
+  "SCI_A_TRANS": true,
+  "SCI_B_ENGINE": true,
+  "SCI_B_TRANS": true,
+  "J2610_PS": true,
+  "J1708_PS": true,
+  "J1939_PS": true,
+  "UART_ECHO_BYTE_PS": true,
+  "HONDA_DIAGH_PS": true
 }

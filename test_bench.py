@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """Bench check of libj2534_mdi.so against a Trionic 7, read-only.
 
-    make && python3 test_bench.py [listen] [can] [kline] [5baud] [swcan] [kw] [kw71] [kw82]
+    make && python3 test_bench.py [listen] [can] [kline] [5baud] [swcan] [kw] [kw71] [kw82] [links]
 
 Sends startCommunication, readECUIdentification, readDTCByStatus and
 stopCommunication, nothing else. kw only checks the KW71 / KW81 / KW82 links and
 their init, against the T7's OBD address, since the T7 speaks none of them.
+
+links opens and closes a channel for every protocol that has not been on a car yet
+and sends nothing.
 
 kw71 and kw82 talk to a fake module on a MongoosePro GM II whose pin 7 and ground
 are joined with the MDI's: openCDP's tools/kw71_ecu.py and kw82_ecu.py, looked for
@@ -164,6 +167,24 @@ def kw():
             ok(lib.PassThruDisconnect(ch))
 
 
+def links():
+    for name, proto, baud, pins in (
+        ("SCI_A_ENGINE", 7, 7812, 0), ("SCI_A_TRANS", 8, 7812, 0), ("SCI_B_ENGINE", 9, 7812, 0), ("SCI_B_TRANS", 10, 7812, 0),
+        ("J2610", t.J2610_PS, 7812, 0x0607), ("J1708", t.J1708_PS, 9600, 0x070F), ("J1939", t.J1939_PS, 250000, 0x060E),
+        ("UART_ECHO_BYTE", t.UART_ECHO_PS, 9600, 0x0700), ("HONDA_DIAGH", t.HONDA_PS, 9600, 0x0E00),
+        ("KW1281", t.KW1281_PS, 9600, 0x0700), ("KW309", t.KW309_PS, 4800, 0x030F), ("DS2", t.DS2_PS, 9600, 0x0700),
+        ("SDL", t.SDL_PS, 10400, 0x0900), ("SDL", t.SDL_PS, 10400, 0x0700), ("Fiat", t.FIAT_PS, 10400, 0x0700),
+        ("Subaru", t.SUBARU_PS, 1953, 0x0D0C)):
+        ch = C.c_uint32()
+        rc = lib.PassThruConnect(1, proto, 0, baud, C.byref(ch))
+        if not rc and pins:
+            a = (t.Sconfig * 1)((t.PINS, pins))
+            rc = lib.PassThruIoctl(ch, t.SET_CONFIG, C.byref(t.List(1, C.cast(a, C.c_void_p))), None)
+        print("  %-15s %04X: rc 0x%X" % (name, pins, rc), t.err() if rc else "")
+        if ch.value:
+            ok(lib.PassThruDisconnect(ch))
+
+
 def fake(tool):
     tools = os.path.join(os.environ.get("OPENCDP") or os.path.expanduser("~/devel/openCDP"), "tools")
     # The Mongoose hands bytes up 20 ms late, so the fakes need longer gaps between KW71 blocks than a car.
@@ -272,6 +293,9 @@ def main():
         if "kw" in want:
             print("KW71 / KW81 / KW82")
             kw()
+        if "links" in want:
+            print("Links of the untested protocols")
+            links()
         if "kw71" in want:
             print("KW71 against the fake Motronic")
             kw71()

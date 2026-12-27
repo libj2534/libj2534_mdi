@@ -18,6 +18,8 @@ ADDR = os.environ.get("FAKE_ADDR", "127.0.0.77")
 CAN, ISO15765, ISO14230, J1850PWM = 5, 6, 4, 2
 CAN_PS, SW_CAN_PS, GM_UART_PS = 0x8004, 0x8008, 0x8009
 KW71_PS, KW81_PS, KW82_PS = 0x10001, 0x10003, 0x10004
+KW1281_PS, KW309_PS, DS2_PS, SDL_PS, FIAT_PS, SUBARU_PS = range(0x10005, 0x1000B)
+UART_ECHO_PS, HONDA_PS, J1939_PS, J1708_PS, J2610_PS = 0x800A, 0x800B, 0x800C, 0x800D, 0x8006
 PASS, BLOCK, FLOW = 1, 2, 3
 GET_CONFIG, SET_CONFIG, READ_VBATT, FIVE_BAUD, FAST_INIT = 1, 2, 3, 4, 5
 CLEAR_FILTERS, ADD_FUNCT, SW_HS, SW_NS = 10, 12, 0x8000, 0x8001
@@ -181,7 +183,7 @@ class Fake:
             assert b.u8() == 1 and it == 0x1200
             pid, cls, v = b.param()
             assert (typ == BYTES) == isinstance(v, bytes)
-            if pid in self.refuse or l.proto == 23 and pid in (86, 127, 130, 134) or l.bus == 8 and pid == 86:
+            if pid in self.refuse or l.proto in (21, 23) and pid in (86, 127, 130, 134) or l.proto in (22, 24, 25) and pid == 86:
                 return W(0x63)
             l.params[pid] = v
             self.log.append((pid, v))
@@ -226,13 +228,13 @@ class Fake:
 
     def finish(self, link, l, p):
         if p["type"] == 0x8001 and p["recv"]:
-            if l.bus == 8:
+            if l.bus == 8 and l.proto != 4:
                 l.params[9] = 8192
-            if l.proto == 23:
+            if l.proto in (21, 23):
                 self.result(link, p["token"], b"\x8f\x08", batch=False)
                 self.result(link, p["token"], bytes.fromhex("0401f63103"), batch=False)
                 return
-            self.result(link, p["token"], bytes.fromhex("8f08" if l.bus == 8 or l.params[86] == 1 else "83f111c1ef8fc4"), batch=False)
+            self.result(link, p["token"], bytes.fromhex("8f08" if l.params.get(86, 1) == 1 else "83f111c1ef8fc4"), batch=False)
         if p["type"] == 0x8004 and p["recv"] == 0 and p["send"] == 1 and not self.mute:
             if l.params.get(112):
                 self.result(link, p["token"], p["data"], flags=bytes([0, 0, p["flags"][2] & 1, 1]))
@@ -484,25 +486,27 @@ def main():
     # KW71 / KW81 / KW82: whole blocks both ways, 5 baud init only, baud rate from the sync byte
     a, k = (C.c_uint8 * 1)(0x58), (C.c_uint8 * 2)()
     for proto, pdu, tx, rx in ((KW71_PS, 23, "03010903", "03020903"), (KW81_PS, 24, "0206f8", "02fb03"),
-                               (KW82_PS, 25, "02100012", "03a20000a5")):
-        ch = connect(proto, 0 if proto == KW71_PS else 0x1200, 9600)
+                               (KW82_PS, 25, "02100012", "03a20000a5"), (KW1281_PS, 21, "03010903", "03020903"),
+                               (KW309_PS, 22, "02100012", "03a20000a5")):
+        kw71 = proto in (KW71_PS, KW1281_PS)
+        ch = connect(proto, 0 if kw71 else 0x1200, 9600)
         setcfg(ch, (PINS, 0x0700))
         l = link()
         assert (l.bus, l.proto, l.pins) == (8, pdu, [(7, 3)]) and 9 not in l.params and l.params[104] == 1
         assert 0x8001 not in [p["type"] for p in l.prims] and l.params[5] == 1
-        assert l.params[169] == (300000 if proto == KW71_PS else 2100000)
+        assert l.params[169] == (2100000 if proto in (KW81_PS, KW82_PS) else 300000)
         assert (getcfg(ch, 0x07), getcfg(ch, 0x0A), getcfg(ch, 0x0F)) == (20, 2, 200)
         filt(ch, PASS, "00", "00", proto=proto)
         setcfg(ch, (0x07, 4), (0x0A, 0), (0x0C, 0), (0x0D, 40), (0x0E, 300), (0x0F, 20))
-        assert (l.params[124], l.params[131], l.params[135], l.params[196]) == (2000, 0, 500 if proto == KW71_PS else 0, 20000)
-        assert getcfg(ch, 0x0D) == 40 and l.params.get(134) == (None if proto == KW71_PS else 20000)
+        assert (l.params[124], l.params[131], l.params[135], l.params[196]) == (2000, 0, 500 if kw71 else 0, 20000)
+        assert getcfg(ch, 0x0D) == 40 and l.params.get(134) == (None if kw71 else 20000)
         write(ch, msg(proto, tx), want=0x07)
         ok(lib.PassThruIoctl(ch, FAST_INIT, None, None), 0x0F)
         for again in (False, True):
             ko = List(2, C.cast(k, C.c_void_p))
             ok(lib.PassThruIoctl(ch, FIVE_BAUD, C.byref(List(1, C.cast(a, C.c_void_p))), C.byref(ko)))
-            assert bytes(k) == b"\x8f\x08" and l.params[2] == 0x58 and getcfg(ch, 1) == (9600 if proto == KW71_PS else 8192)
-            if proto == KW71_PS:
+            assert bytes(k) == b"\x8f\x08" and l.params[2] == 0x58 and getcfg(ch, 1) == (9600 if kw71 else 8192)
+            if kw71:
                 assert read(ch) == (bytes.fromhex("0401f63103"), 0, proto)
                 assert fake.log[-1] == ("cancel", link().prims[-2]["token"])
             assert (link() is l) != again
@@ -523,6 +527,106 @@ def main():
     assert getcfg(ch, 0x0B) == 16
     ok(lib.PassThruDisconnect(ch))
 
+    # UART_ECHO_BYTE runs on the KW71 engine with parameters of its own
+    ch = connect(UART_ECHO_PS, 0x1200, 9600)
+    setcfg(ch, (PINS, 0x0700))
+    l = link()
+    assert (l.bus, l.proto, l.pins) == (8, 23, [(7, 3)]) and l.params[5] == 1
+    assert (l.params[194], l.params[196], l.params[201], l.params[131]) == (400000, 200000, 1000, 55000)
+    setcfg(ch, (0x8028, 300), (0x802F, 0), (0x802D, 7))
+    assert l.params[169] == 300000 and l.params[135] == 500 and getcfg(ch, 0x802D) == 7
+    setcfg(ch, (0x0A, 1), want=0x01)
+    ko = List(2, C.cast(k, C.c_void_p))
+    ok(lib.PassThruIoctl(ch, FIVE_BAUD, C.byref(List(1, C.cast(a, C.c_void_p))), C.byref(ko)))
+    write(ch, msg(UART_ECHO_PS, "03010903"))
+    assert link().prims[-1]["recv"] == -1
+    ok(lib.PassThruDisconnect(ch))
+
+    # Honda: K-line with the usual checksum, no init needed
+    ch = connect(HONDA_PS, 0x1000, 9600)
+    setcfg(ch, (PINS, 0x0E00))
+    l = link()
+    assert (l.bus, l.proto, l.pins) == (8, 4, [(14, 9)])
+    filt(ch, PASS, "00", "00", proto=HONDA_PS)
+    write(ch, msg(HONDA_PS, "720571"))
+    assert l.params[86] == 3 and sent()[-1]["data"] == bytes.fromhex("720571e8")
+    ok(lib.PassThruDisconnect(ch))
+
+    # SCI: fixed pins, transmit flags, timing in ms
+    ch = connect(7, 0, 7812)
+    l = link()
+    assert (l.bus, l.proto, l.pins) == (15, 41, [(6, 5), (7, 6)]) and l.params[172] == 20000 and l.params[174] == 50000
+    setcfg(ch, (0x1C, 30))
+    assert l.params[175] == 30000
+    write(ch, msg(7, "14", 0xC00000))
+    assert sent()[-1]["flags"] == b"\0\xC0\0\0"
+    ok(lib.PassThruDisconnect(ch))
+
+    # J1708: two's complement checksum, priority per message, no STARTCOMM
+    ch = connect(J1708_PS, 0, 9600)
+    setcfg(ch, (PINS, 0x070F))
+    l = link()
+    assert (l.bus, l.proto, l.pins) == (10, 33, [(7, 7), (15, 8)]) and 0x8001 not in [p["type"] for p in l.prims]
+    filt(ch, PASS, "00", "00", proto=J1708_PS)
+    write(ch, msg(J1708_PS, "ac00c4", 0x30000))
+    assert sent()[-1]["data"] == bytes.fromhex("ac00c490") and sent()[-1]["temp"] == 1 and l.params[116] == 3
+    write(ch, msg(J1708_PS, "ac00c4"))
+    assert l.params[116] == 8
+    fake.rx(bytes.fromhex("8054052701"))
+    fake.rx(bytes.fromhex("8054052700"))
+    assert read(ch) == (bytes.fromhex("80540527"), 0, J1708_PS)
+    read(ch, 0, 0x10)
+    ok(lib.PassThruDisconnect(ch))
+
+    # J1939: destination byte, reassembled messages, address claim
+    ch = connect(J1939_PS, 0x100, 250000)
+    setcfg(ch, (PINS, 0x060E))
+    l = link()
+    assert (l.bus, l.proto, l.pins) == (13, 34, [(6, 1), (14, 2)]) and l.params[92] == 7
+    filt(ch, PASS, "00ff000000", "00fe000000", proto=J1939_PS)
+    filt(ch, PASS, "00ff0000ff", "00ef0000f9", proto=J1939_PS)
+    filt(ch, BLOCK, "0000ff0000", "0000ee0000", proto=J1939_PS)
+    assert all(x[0] == PASS and x[3] == bytes(12) for x in l.filters) and len(l.filters) == 3
+    write(ch, msg(J1939_PS, "18ea00f900" + "ebfe00", 0x100))
+    assert sent()[-1]["data"] == bytes.fromhex("18ea00f9ebfe00")
+    write(ch, msg(J1939_PS, "18ea00f921" + "ebfe00", 0x100))
+    assert sent()[-1]["data"] == bytes.fromhex("18ea21f9ebfe00")
+    fake.rx(bytes.fromhex("18feee00" + "0011223344556677"))  # blocked
+    fake.rx(bytes.fromhex("18ecff00" + "20090002ffebfe00"))  # transport protocol
+    fake.rx(bytes.fromhex("18fef100" + "0011223344556677"))
+    assert read(ch) == (bytes.fromhex("18fef100ff0011223344556677"), 0x100, J1939_PS)
+    fake.rx(bytes.fromhex("1cecff00" + "ebfe00") + b"VIN-NUMBER*")  # BAM
+    assert read(ch) == (bytes.fromhex("1cfeeb00ff") + b"VIN-NUMBER*", 0x100, J1939_PS)
+    fake.rx(bytes.fromhex("1cecf900" + "00ef00") + bytes(9))  # to one address
+    assert read(ch) == (bytes.fromhex("1ceff900f9") + bytes(9), 0x100, J1939_PS)
+    long = msg(J1939_PS, bytes.fromhex("18feebf921") + bytes(9), 0x100)
+    write(ch, long, want=0x10000)
+    write(ch, msg(J1939_PS, "38feebf92100"), want=0x0A)
+    name = (C.c_uint8 * 9)(0xF9, 5, 0, 0, 0, 0, 0, 0, 0x10)
+    ok(lib.PassThruIoctl(ch, 0x8009, C.byref(List(9, C.cast(name, C.c_void_p))), None))
+    assert link() is not l
+    l = link()
+    assert l.params[92] == 1 and l.params[95] == bytes(name)[1:] and l.params[98] == b"\xF9" and len(l.filters) == 3
+    assert l.prims[-1]["type"] == 0x8001 and read(ch) == (b"\xF9", 0x10000, J1939_PS)
+    write(ch, long)
+    assert sent()[-1]["data"] == bytes.fromhex("18feebf9") + bytes(9) and l.params[101] == 0x21
+    fake.rx(bytes.fromhex("18eefff9" + "0600000000000010"))  # higher NAME, ours stays
+    read(ch, 50, 0x10)
+    fake.rx(bytes.fromhex("18eefff9" + "0400000000000010"))
+    assert read(ch) == (b"\xF9", 0x20000, J1939_PS)
+    write(ch, long, want=0x10000)
+    ok(lib.PassThruDisconnect(ch))
+
+    # DS2: whole messages, each one says which address may answer
+    ch = connect(DS2_PS, 0, 9600)
+    setcfg(ch, (PINS, 0x0700))
+    l = link()
+    assert (l.bus, l.proto, l.pins) == (1, 1, [(7, 3)]) and l.params[183] == 0 and 191 not in l.params
+    write(ch, msg(DS2_PS, "12040016"))
+    p = l.prims[-1]
+    assert (p["data"], p["recv"], p["temp"]) == (bytes.fromhex("12040016"), -1, 1) and l.params[139] == 0x12
+    ok(lib.PassThruDisconnect(ch))
+
     # J1850PWM functional addressing
     ch = connect(J1850PWM, baud=41600)
     setcfg(ch, (NODE_ADDRESS, 0xF1))
@@ -536,7 +640,11 @@ def main():
     # the rest connect on the right bus, protocol and pins
     for proto, pins, want in ((3, 0, (7, 37, [(7, 3), (15, 4)])), (1, 0, (12, 40, [(2, 7)])),
                               (0x800F, 0x0109, (4, 6, [(1, 1), (9, 2)])), (0x8010, 0x0109, (4, 36, [(1, 1), (9, 2)])),
-                              (0x8007, 0x0100, (14, 36, [(1, 9)])), (GM_UART_PS, 0x0900, (16, 46, [(9, 9)]))):
+                              (0x8007, 0x0100, (14, 36, [(1, 9)])), (GM_UART_PS, 0x0900, (16, 46, [(9, 9)])),
+                              (8, 0, (15, 41, [(14, 5), (7, 6)])), (9, 0, (15, 41, [(12, 5), (7, 6)])),
+                              (10, 0, (15, 41, [(9, 5), (15, 6)])), (J2610_PS, 0x0C07, (15, 41, [(12, 5), (7, 6)])),
+                              (FIAT_PS, 0x030D, (7, 2, [(3, 3), (13, 4)])), (SDL_PS, 0x0900, (17, 42, [(9, 9)])),
+                              (SDL_PS, 0x0700, (7, 42, [(7, 9)])), (SUBARU_PS, 0x0D0C, (18, 43, [(13, 5), (12, 6)]))):
         ch = connect(proto, baud=8192 if proto == GM_UART_PS else 10400)
         if pins:
             setcfg(ch, (PINS, pins))

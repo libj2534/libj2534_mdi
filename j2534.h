@@ -60,12 +60,22 @@ typedef struct {
 #define SW_ISO15765_PS 0x8007
 #define SW_CAN_PS 0x8008
 #define GM_UART_PS 0x8009
+#define UART_ECHO_BYTE_PS 0x800A
+#define HONDA_DIAGH_PS 0x800B
+#define J1939_PS 0x800C
+#define J1708_PS 0x800D
 #define FT_CAN_PS 0x800F
 #define FT_ISO15765_PS 0x8010
 /* Not in J2534. 0x10000 (CCD) and 0x10002 (K-line in wire mode) are taken by other drivers. */
 #define KW71_PS 0x10001
 #define KW81_PS 0x10003
 #define KW82_PS 0x10004
+#define KW1281_PS 0x10005
+#define KW309_PS 0x10006
+#define DS2_PS 0x10007
+#define SDL_PS 0x10008
+#define FIAT_PS 0x10009
+#define SUBARU_PS 0x1000A
 
 /* Return codes */
 #define STATUS_NOERROR 0x00
@@ -95,6 +105,7 @@ typedef struct {
 #define ERR_NOT_UNIQUE 0x18
 #define ERR_INVALID_BAUDRATE 0x19
 #define ERR_INVALID_DEVICE_ID 0x1A
+#define ERR_ADDRESS_NOT_CLAIMED 0x10000
 
 /* Connect flags */
 #define CAN_29BIT_ID 0x0100
@@ -111,6 +122,8 @@ typedef struct {
 #define TX_DONE 0x0008
 #define ISO15765_PADDING_ERROR 0x0010
 #define ISO15765_ADDR_TYPE 0x0080
+#define J1939_ADDRESS_CLAIMED 0x00010000
+#define J1939_ADDRESS_LOST 0x00020000
 #define SW_CAN_HV_RX 0x00010000
 #define SW_CAN_HS_RX 0x00020000
 #define SW_CAN_NS_RX 0x00040000
@@ -119,6 +132,7 @@ typedef struct {
 #define ISO15765_FRAME_PAD 0x0040
 #define WAIT_P3_MIN_ONLY 0x0200
 #define SW_CAN_HV_TX 0x0400
+#define J1708_PRIORITY(TxFlags) ((TxFlags) >> 16 & 0xF) /* 1..8, 0 = 8 */
 #define SCI_MODE 0x400000
 #define SCI_TX_VOLTAGE 0x800000
 
@@ -149,6 +163,7 @@ typedef struct {
 #define SW_CAN_NS 0x8001
 #define SET_POLL_RESPONSE 0x8002
 #define BECOME_MASTER 0x8003
+#define PROTECT_J1939_ADDR 0x8009
 
 /* Config parameters */
 #define DATA_RATE 0x01
@@ -192,6 +207,16 @@ typedef struct {
 #define SW_CAN_HS_DATA_RATE 0x8010
 #define SW_CAN_SPEEDCHANGE_ENABLE 0x8011
 #define SW_CAN_RES_SWITCH 0x8012
+#define UEB_T0_MIN 0x8028
+#define UEB_T1_MAX 0x8029
+#define UEB_T2_MAX 0x802A
+#define UEB_T3_MAX 0x802B
+#define UEB_T4_MIN 0x802C
+#define UEB_T5_MAX 0x802D
+#define UEB_T6_MAX 0x802E
+#define UEB_T7_MIN 0x802F
+#define UEB_T7_MAX 0x8030
+#define UEB_T9_MIN 0x8031
 #define HS_CAN_TERMINATION 0x805E
 
 #ifdef _WIN32
