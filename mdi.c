@@ -1420,6 +1420,8 @@ static void on_result(struct chan *c, uint32_t token, uint32_t ts, struct in *i,
 		uint32_t want = status & ISO15765_ADDR_TYPE ? 5 : 4;
 		const uint8_t *id = n ? d : hdr;
 		n = n ? n : nh;
+		if (status & TX_DONE)
+			status |= TX_MSG_TYPE;
 		push(c, proto, status, ts, id, n < want ? n : want);
 	} else {
 		if (kind != K_ISO15765)
