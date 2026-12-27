@@ -1228,7 +1228,7 @@ static uint8_t sum8(const uint8_t *d, uint32_t n)
 static uint8_t checksum(const struct chan *c, const uint8_t *d, uint32_t n)
 {
 	uint8_t s = sum8(d, n);
-	return c->p->kind & K_J1708 ? -s : s;
+	return c->p->kind & K_J1708 || c->p->id == HONDA_DIAGH_PS ? -s : s;
 }
 
 static struct chan *chan_by_link(uint32_t link)
@@ -2385,7 +2385,7 @@ static int32_t fast_init(struct chan *c, const PASSTHRU_MSG *in, PASSTHRU_MSG *o
 		n = in->DataSize;
 		memcpy(buf, in->Data, n);
 		if (!(c->flags & ISO9141_NO_CHECKSUM)) {
-			buf[n] = sum8(buf, n);
+			buf[n] = checksum(c, buf, n);
 			n++;
 		}
 	}
@@ -2395,7 +2395,7 @@ static int32_t fast_init(struct chan *c, const PASSTHRU_MSG *in, PASSTHRU_MSG *o
 		return STATUS_NOERROR;
 	pthread_mutex_lock(&g.mu);
 	n = c->init_n;
-	if (n && !(c->flags & ISO9141_NO_CHECKSUM) && sum8(c->init, n - 1) == c->init[n - 1])
+	if (n && !(c->flags & ISO9141_NO_CHECKSUM) && checksum(c, c->init, n - 1) == c->init[n - 1])
 		n--;
 	memset(out, 0, offsetof(PASSTHRU_MSG, Data));
 	out->ProtocolID = c->p->id;

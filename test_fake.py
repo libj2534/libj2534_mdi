@@ -542,14 +542,18 @@ def main():
     assert link().prims[-1]["recv"] == -1
     ok(lib.PassThruDisconnect(ch))
 
-    # Honda: K-line with the usual checksum, no init needed
+    # Honda: K-line with a two's complement checksum, no init needed
     ch = connect(HONDA_PS, 0x1000, 9600)
     setcfg(ch, (PINS, 0x0E00))
     l = link()
     assert (l.bus, l.proto, l.pins) == (8, 4, [(14, 9)])
     filt(ch, PASS, "00", "00", proto=HONDA_PS)
     write(ch, msg(HONDA_PS, "720571"))
-    assert l.params[86] == 3 and sent()[-1]["data"] == bytes.fromhex("720571e8")
+    assert l.params[86] == 3 and sent()[-1]["data"] == bytes.fromhex("72057118")
+    fake.rx(bytes.fromhex("020400f9"))
+    fake.rx(bytes.fromhex("020400fa"))
+    assert read(ch) == (bytes.fromhex("020400"), 0, HONDA_PS)
+    read(ch, 0, 0x10)
     ok(lib.PassThruDisconnect(ch))
 
     # SCI: fixed pins, transmit flags, timing in ms
